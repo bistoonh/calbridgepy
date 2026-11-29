@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 try:
     import polars as pl
 except ImportError:
@@ -45,23 +47,36 @@ def _as_list(value):
     return list(value), False
 
 
-def _safe_normalize(values):
-    """Normalize nonempty values; keep missing values as None."""
-    result = [None] * len(values)
+@lru_cache(maxsize=3)
+def _get_date_index_dict(column):
+    """Pre-compute date to day index mapping for O(1) lookups."""
+    calendar_map = _get_calendar_map()
+    if pl is not None:
+        dates = calendar_map.get_column(column).to_list()
+    else:
+        dates = calendar_map[column].tolist()
 
-    positions = [
-        i
-        for i, value in enumerate(values)
-        if not _is_missing(value) and str(value) != ""
-    ]
+    # Built in reverse order so the first occurrence index wins
+    mapping = {}
+    total = len(dates)
+    for i in range(total - 1, -1, -1):
+        mapping[dates[i]] = i
+    return mapping
 
-    if positions:
-        normalized = normalize_date([values[i] for i in positions])
 
-        for i, date in zip(positions, normalized):
-            result[i] = date
-
-    return result
+@lru_cache(maxsize=3)
+def _get_polars_index_mapping(column):
+    """Cached mapping dataframe with day indices for Polars joins."""
+    calendar_map = _get_calendar_map()
+    return (
+        calendar_map
+        .with_row_index("day_index")
+        .select(
+            pl.col(column).alias("date"),
+            pl.col("day_index").cast(pl.Int64),
+        )
+        .unique(subset="date", keep="first", maintain_order=True)
+    )
 
 
 def date_diff(start_date, end_date, calendar):
@@ -70,6 +85,8 @@ def date_diff(start_date, end_date, calendar):
     Missing, invalid, or unmatched dates produce None.
     A scalar pair returns a scalar; iterables return a list.
     """
+    column = _normalize_calendar(calendar)
+
     starts, start_is_scalar = _as_list(start_date)
     ends, end_is_scalar = _as_list(end_date)
 
@@ -78,98 +95,87 @@ def date_diff(start_date, end_date, calendar):
             "Lengths of start_date and end_date must be equal."
         )
 
-    column = _normalize_calendar(calendar)
-
     if not starts:
         return []
 
     both_scalar = start_is_scalar and end_is_scalar
 
-    start_norm = _safe_normalize(starts)
-    end_norm = _safe_normalize(ends)
+    # --- 1. Ultra-fast scalar path ---
+    if both_scalar:
+        s_val = starts[0]
+        e_val = ends[0]
+        if _is_missing(s_val) or _is_missing(e_val) or s_val == "" or e_val == "":
+            return None
 
-    calendar_map = _get_calendar_map()
+        s_norm = normalize_date(s_val)
+        e_norm = normalize_date(e_val)
+        if s_norm is None or e_norm is None:
+            return None
+
+        # Extract only the date part if time component is attached
+        s_date = s_norm.split(" ", 1)[0]
+        e_date = e_norm.split(" ", 1)[0]
+
+        idx_map = _get_date_index_dict(column)
+        s_idx = idx_map.get(s_date)
+        e_idx = idx_map.get(e_date)
+
+        if s_idx is None or e_idx is None:
+            return None
+        return e_idx - s_idx
+
+    # --- 2. Vectorized list / array path ---
+    # Normalize inputs while preserving positions
+    s_clean = [None if (_is_missing(x) or str(x) == "") else x for x in starts]
+    e_clean = [None if (_is_missing(x) or str(x) == "") else x for x in ends]
+
+    s_norm = normalize_date(s_clean)
+    e_norm = normalize_date(e_clean)
 
     if pl is not None:
-        # --- Fully Vectorized Polars Implementation (Zero Python Loops) ---
-        
-        # 1. Create mapping dataframe with row indices
-        mapping = (
-            calendar_map
-            .with_row_index("day_index")
-            .select(
-                pl.col(column).alias("date"),
-                pl.col("day_index"),
-            )
-            .unique(subset="date", keep="first", maintain_order=True)
+        mapping = _get_polars_index_mapping(column)
+
+        # Prepare start and end series, extracting the date part
+        df = pl.DataFrame({
+            "s_raw": s_norm,
+            "e_raw": e_norm,
+        }, schema={"s_raw": pl.Utf8, "e_raw": pl.Utf8}).with_columns(
+            s_date=pl.col("s_raw").str.splitn(" ", 2).struct.field("field_0"),
+            e_date=pl.col("e_raw").str.splitn(" ", 2).struct.field("field_0"),
         )
 
-        # 2. Create input dataframe containing start and end dates
-        input_df = pl.DataFrame({
-            "start_date": [s if s is not None else None for s in start_norm],
-            "end_date": [e if e is not None else None for e in end_norm],
-        }, schema={"start_date": pl.Utf8, "end_date": pl.Utf8})
-
-        # 3. Join mapping for start/end dates and compute difference directly
         result = (
-            input_df
-            .join(mapping.rename({"date": "start_date", "day_index": "start_idx"}), on="start_date", how="left")
-            .join(mapping.rename({"date": "end_date", "day_index": "end_idx"}), on="end_date", how="left")
+            df
+            .join(mapping.rename({"date": "s_date", "day_index": "s_idx"}), on="s_date", how="left")
+            .join(mapping.rename({"date": "e_date", "day_index": "e_idx"}), on="e_date", how="left")
             .with_columns(
-                diff_res=pl.when(pl.col("start_idx").is_not_null() & pl.col("end_idx").is_not_null())
-                          .then(pl.col("end_idx") - pl.col("start_idx"))
-                          .otherwise(None)
+                diff_res=pl.when(
+                    pl.col("s_idx").is_not_null() & pl.col("e_idx").is_not_null()
+                )
+                .then(pl.col("e_idx") - pl.col("s_idx"))
+                .otherwise(None)
             )
             .get_column("diff_res")
             .to_list()
         )
+        return result
 
     else:
-        # --- Pandas / Fallback Vectorized Implementation ---
-        unique_dates = list(
-            dict.fromkeys(
-                date
-                for date in start_norm + end_norm
-                if date is not None
-            )
-        )
-
-        if not unique_dates:
-            result = [None] * len(starts)
-            return result[0] if both_scalar else result
-
-        mapping = pd.DataFrame(
-            {
-                "date": calendar_map[column].to_list(),
-                "day_index": range(len(calendar_map)),
-            }
-        ).drop_duplicates(subset="date", keep="first")
-
-        matched = pd.DataFrame(
-            {"date": unique_dates}
-        ).merge(
-            mapping,
-            on="date",
-            how="left",
-            sort=False,
-        )
-
-        indices = {
-            date: int(index) if pd.notna(index) else None
-            for date, index in zip(
-                matched["date"],
-                matched["day_index"],
-            )
-        }
-
+        # Fallback using cached dictionary (faster than pandas merge)
+        idx_map = _get_date_index_dict(column)
         result = []
-        for start, end in zip(start_norm, end_norm):
-            start_index = indices.get(start)
-            end_index = indices.get(end)
-
-            if start_index is None or end_index is None:
-                result.append(None)
+        append = result.append
+        for s, e in zip(s_norm, e_norm):
+            if s is None or e is None:
+                append(None)
+                continue
+            s_d = s.split(" ", 1)[0]
+            e_d = e.split(" ", 1)[0]
+            s_idx = idx_map.get(s_d)
+            e_idx = idx_map.get(e_d)
+            if s_idx is None or e_idx is None:
+                append(None)
             else:
-                result.append(end_index - start_index)
+                append(e_idx - s_idx)
 
-    return result[0] if both_scalar else result
+        return result

@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 try:
     import polars as pl
 except ImportError:
@@ -57,30 +59,30 @@ def _split_datetime(value):
     return date_part, time_part
 
 
-def _get_date_vector(calendar_map, column):
-    """Extract the selected date column as a list of strings."""
+@lru_cache(maxsize=3)
+def _get_cached_calendar_data(column):
+    """Cache the unique date vector and O(1) index map for each calendar."""
+    calendar_map = _get_calendar_map()
+
     if pl is not None and isinstance(calendar_map, pl.DataFrame):
-        values = calendar_map.get_column(column).to_list()
+        unique_dates = (
+            calendar_map
+            .select(pl.col(column).alias("date"))
+            .unique(subset="date", keep="first", maintain_order=True)
+            .get_column("date")
+            .to_list()
+        )
     else:
         values = calendar_map[column].tolist()
+        unique_dates = []
+        seen = set()
+        for v in values:
+            if v is not None and v == v and v not in seen:
+                seen.add(v)
+                unique_dates.append(str(v))
 
-    return [
-        value if isinstance(value, str)
-        else None if value is None or value != value
-        else str(value)
-        for value in values
-    ]
-
-
-def _build_date_index(date_vector):
-    """Build date -> zero-based row index (first match wins, like R)."""
-    index = {}
-
-    for position, date in enumerate(date_vector):
-        if date is not None and date not in index:
-            index[date] = position
-
-    return index
+    date_index = {date: idx for idx, date in enumerate(unique_dates)}
+    return unique_dates, date_index
 
 
 def day2day(start_date, end_date, calendar):
@@ -95,6 +97,7 @@ def day2day(start_date, end_date, calendar):
     """
     column = _normalize_calendar(calendar)
 
+    # Normalize start and end
     start_norm_all = _as_list(normalize_date(start_date))
     end_norm_all = _as_list(normalize_date(end_date))
 
@@ -109,29 +112,7 @@ def day2day(start_date, end_date, calendar):
     start_date_only, start_time = _split_datetime(start_norm_all[0])
     end_date_only, end_time = _split_datetime(end_norm_all[0])
 
-    calendar_map = _get_calendar_map()
-
-    if pl is not None and isinstance(calendar_map, pl.DataFrame):
-        # --- Polars Optimized Index Lookup ---
-        mapping = (
-            calendar_map
-            .with_row_index("day_index")
-            .select(
-                pl.col(column).alias("date"),
-                pl.col("day_index"),
-            )
-            .unique(subset="date", keep="first", maintain_order=True)
-        )
-        
-        # Fast dictionary conversion from Polars DataFrame
-        date_index = dict(zip(
-            mapping.get_column("date").to_list(),
-            mapping.get_column("day_index").to_list()
-        ))
-        date_vector = mapping.get_column("date").to_list()
-    else:
-        date_vector = _get_date_vector(calendar_map, column)
-        date_index = _build_date_index(date_vector)
+    date_vector, date_index = _get_cached_calendar_data(column)
 
     idx_start = date_index.get(start_date_only)
     idx_end = date_index.get(end_date_only)
@@ -139,20 +120,27 @@ def day2day(start_date, end_date, calendar):
     if idx_start is None or idx_end is None:
         raise ValueError("Start or end date not found in mapping table.")
 
+    # Slice the pre-allocated vector directly
     if idx_start <= idx_end:
         result_dates = date_vector[idx_start:idx_end + 1]
     else:
         result_dates = date_vector[idx_end:idx_start + 1][::-1]
 
+    # If neither boundary has a time component, return sliced dates directly
     if start_time is None and end_time is None:
         return result_dates
 
-    # Same order as R: set first, then last (last overrides if n == 1).
-    times = [None] * len(result_dates)
-    times[0] = start_time
-    times[-1] = end_time
+    # Shallow copy to modify endpoints without mutating the cached vector
+    result = list(result_dates)
 
-    return [
-        date if time is None else f"{date} {time}"
-        for date, time in zip(result_dates, times)
-    ]
+    # Same logic as R:
+    # 1. Attach start_time to first element if present
+    if start_time is not None:
+        result[0] = f"{result[0]} {start_time}"
+
+    # 2. Attach end_time to last element if present (overrides start_time if len == 1)
+    if end_time is not None:
+        raw_last = result_dates[-1]
+        result[-1] = f"{raw_last} {end_time}"
+
+    return result
