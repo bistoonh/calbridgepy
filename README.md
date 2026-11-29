@@ -35,12 +35,12 @@ pip install "calbridgepy[polars]"
 
 You can also install directly from the GitHub repository:
 ```bash
-pip install https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip
+pip install https://github.com/bistoonh/calbridgepy/archive/refs/heads/main.zip
 ```
 
 To install with optional **Polars** acceleration support:
 ```bash
-pip install "calbridge[polars] @ https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip"
+pip install "calbridgepy[polars] @ https://github.com/bistoonh/calbridgepy/archive/refs/heads/main.zip"
 ```
 
 ---
@@ -48,7 +48,7 @@ pip install "calbridge[polars] @ https://github.com/bistoonh/calbridge/archive/r
 ## Examples
 
 ```python
-from calbridge import (
+from calbridgepy import (
     normalize_date,
     convert_date,
     day2day,
@@ -117,7 +117,7 @@ print(res["formatted"])
 The package includes a **pre-indexed calendar mapping** covering 1700 to 2200 CE:
 
 ```python
-from calbridge.normalize_date import _get_calendar_map
+from calbridgepy.normalize_date import _get_calendar_map
 
 df = _get_calendar_map()
 # Returns a Polars DataFrame (if installed) or Pandas DataFrame
