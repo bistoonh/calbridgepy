@@ -24,13 +24,13 @@ The package is designed with **zero heavy runtime overhead**:
 Install directly from GitHub via `pip`:
 
 ```bash
-pip install git+https://github.com/bistoonh/calbridge.git
+pip install https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip
 ```
 
 To install with optional **Polars** acceleration support:
 
 ```bash
-pip install "calbridge[polars] @ git+https://github.com/bistoonh/calbridge.git"
+pip install "calbridge[polars] @ https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip"
 ```
 
 ---
