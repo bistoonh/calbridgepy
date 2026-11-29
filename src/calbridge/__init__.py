@@ -4,7 +4,7 @@ from .date_diff import date_diff
 from .date_time_diff import date_time_diff
 from .day2day import day2day
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "normalize_date",

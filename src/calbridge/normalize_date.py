@@ -20,14 +20,13 @@ _DATE_PARTIAL = re.compile(r"^[0-9]{4}-[0-9]{1,2}(?:-[0-9]{1,2})?$")
 
 _COLUMNS = ("Shamsi", "Gregorian", "Hijri")
 
-
 @lru_cache(maxsize=1)
 def _get_calendar_map():
     """Load the bundled mapping once, using the available backend.
 
     All columns are cast to strings.
     """
-    resource = files("calbridge").joinpath("data", "calendar_map.pkl")
+    resource = files("calbridgepy").joinpath("data", "calendar_map.pkl")
 
     with resource.open("rb") as f:
         data = pickle.load(f)
