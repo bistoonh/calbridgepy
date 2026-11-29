@@ -1,4 +1,0 @@
-pandas>=1.5
-
-[polars]
-polars>=0.20
