@@ -21,14 +21,24 @@ The package is designed with **zero heavy runtime overhead**:
 
 ## Installation
 
-Install directly from GitHub via `pip`:
+### From PyPI (Recommended)
 
+Install the standard version via `pip`:
+```bash
+pip install calbridgepy
+```
+
+To install with optional **Polars** acceleration support:
+```bash
+pip install "calbridgepy[polars]"
+```
+
+You can also install directly from the GitHub repository:
 ```bash
 pip install https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip
 ```
 
 To install with optional **Polars** acceleration support:
-
 ```bash
 pip install "calbridge[polars] @ https://github.com/bistoonh/calbridge/archive/refs/heads/main.zip"
 ```
